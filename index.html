@@ -2,7 +2,7 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8">
-		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, viewport-fit=cover">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
 		<meta name="apple-mobile-web-app-capable" content="yes">
 		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 		<title>Jujubandus</title>
@@ -13,16 +13,58 @@ html, body, #canvas {
 	border: 0;
 }
 
+html, body {
+	position: fixed;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	overscroll-behavior: none;
+}
+
 body {
 	color: white;
 	background-color: black;
-	overflow: hidden;
 	touch-action: none;
+	-webkit-text-size-adjust: 100%;
+}
+
+/* Palco estavel: canvas + inputs HTML juntos. Quando o
+   teclado do iPhone abre, o palco NAO encolhe (resize do
+   teclado e bloqueado) e so sobe o necessario pra ver o
+   campo focado; fechou, volta ao lugar. */
+#stage {
+	position: fixed;
+	left: 0;
+	top: 0;
+	overflow: hidden;
+	background: #000;
+	transform-origin: 0 0;
+	will-change: transform;
 }
 
 #canvas {
 	display: block;
+	width: 100% !important;
+	height: 100% !important;
 }
+
+.juju-field {
+	position: absolute;
+	z-index: 20;
+	margin: 0;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	-webkit-appearance: none;
+	appearance: none;
+	font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+	font-weight: 700;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+}
+.juju-field::placeholder { color: rgba(255,255,255,0.55); }
+.juju-field::selection { background: rgba(38,198,218,0.45); }
 
 #canvas:focus {
 	outline: none;
@@ -119,9 +161,11 @@ body {
 			<div class="big">&#8635;</div>
 			<div>Vire o aparelho deitado para jogar</div>
 		</div>
+		<div id="stage">
 		<canvas id="canvas">
 			Your browser does not support the canvas tag.
 		</canvas>
+		</div>
 
 		<noscript>
 			Your browser does not support JavaScript.
@@ -134,27 +178,131 @@ body {
 		</div>
 
 <script>
-// Teclado iPhone/Safari (Michel, 2026-12-23): inputs HTML
-// reais e transparentes sobre os campos do PERFIL. O toque
-// cai direto no input (gesto do usuário), o Safari abre o
-// teclado virtual e o jogo sincroniza texto/foco/Enter.
+// Teclado iPhone/Safari (Michel, 2026-12-23, correcao):
+// inputs HTML reais e VISIVEIS sobre os campos do PERFIL.
+// Bugs corrigidos:
+// 1) foco ficava sendo roubado pro canvas -> teclado fechava
+//    e nao escrevia (lado Godot nao da mais grab_focus);
+// 2) alinhamento assumia letterbox 1280x720, mas o stretch
+//    e "expand" (origem 0,0) -> campos deslocados no iPhone;
+// 3) abrir o teclado encolhia a janela e o Godot redesenhava
+//    o jogo cortado/deslocado com faixa escura -> resize do
+//    teclado bloqueado, palco estavel sobe so o necessario;
+// 4) texto transparente dependia 100% da sincronia -> agora
+//    o proprio input mostra texto/caret/placeholder.
 (function () {
+  var stage = document.getElementById('stage');
   var fields = {};
   var specs = [];
-  window.__jujuKeyboardState = {id:'', value:'', focused:false, enter_seq:0};
+  var composing = {};
+  // Tamanho estavel do palco (sem teclado). So muda em
+  // rotacao ou resize de verdade (largura muda / altura
+  // cresce), nunca quando o teclado encolhe a janela.
+  var stableW = window.innerWidth;
+  var stableH = window.innerHeight;
+  window.__jujuKeyboardState = {id:'', value:'', focused:false, enter_seq:0, seq:0};
+
+  function activeField() {
+    var el = document.activeElement;
+    return (el && el.classList && el.classList.contains('juju-field')) ? el : null;
+  }
+  function publish(id, value, focused, enter) {
+    var st = window.__jujuKeyboardState;
+    window.__jujuKeyboardState = {
+      id: id, value: value, focused: focused,
+      enter_seq: st.enter_seq + (enter ? 1 : 0),
+      seq: st.seq + 1
+    };
+  }
+  function scale() {
+    // Stretch canvas_items + aspect expand: origem 0,0 e
+    // escala pelo lado limitante; o outro lado expande.
+    return Math.min(stableW / 1280, stableH / 720);
+  }
   function layout() {
-    var scale = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
-    var ox = (window.innerWidth - 1280 * scale) / 2;
-    var oy = (window.innerHeight - 720 * scale) / 2;
+    stage.style.width = stableW + 'px';
+    stage.style.height = stableH + 'px';
+    var sc = scale();
     specs.forEach(function (spec) {
       var el = fields[spec.id];
       if (!el) return;
-      el.style.left = (ox + spec.x * scale) + 'px';
-      el.style.top = (oy + spec.y * scale) + 'px';
-      el.style.width = (spec.w * scale) + 'px';
-      el.style.height = (spec.h * scale) + 'px';
+      el.style.left = (spec.x * sc) + 'px';
+      el.style.top = (spec.y * sc) + 'px';
+      el.style.width = (spec.w * sc) + 'px';
+      el.style.height = (spec.h * sc) + 'px';
+      // >=16px: abaixo disso o Safari da zoom automatico.
+      el.style.fontSize = Math.max(16, (spec.font_px || 24) * sc) + 'px';
+      el.style.padding = '0 ' + Math.round(18 * sc) + 'px';
+      el.style.boxSizing = 'border-box';
+    });
+    shiftForKeyboard();
+  }
+  function shiftForKeyboard() {
+    // Sobe o palco so o necessario pro campo focado ficar
+    // acima do teclado; sem teclado, volta pra 0.
+    var el = activeField();
+    var vv = window.visualViewport;
+    if (!el || !vv) { stage.style.transform = ''; return; }
+    var spec = null;
+    specs.forEach(function (sp) { if (fields[sp.id] === el) spec = sp; });
+    if (!spec) { stage.style.transform = ''; return; }
+    var sc = scale();
+    var fieldBottom = (spec.y + spec.h) * sc;
+    var visibleBottom = vv.height + (vv.offsetTop || 0);
+    var need = fieldBottom + 10 - visibleBottom;
+    var maxShift = stableH * 0.55;
+    var shift = Math.max(0, Math.min(need, maxShift));
+    stage.style.transform = shift > 0 ? 'translateY(' + (-shift) + 'px)' : '';
+  }
+  function lockScroll() {
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+  }
+
+  // Bloqueia o resize causado pelo teclado (largura igual,
+  // altura encolheu com campo focado, e o retorno ao fechar)
+  // ANTES do listener do Godot: o canvas nao redesenha
+  // cortado. Rotacao/resize real passam e atualizam o palco.
+  var keyboardShrunk = false;
+  window.addEventListener('resize', function (event) {
+    var w = window.innerWidth, h = window.innerHeight;
+    var el = activeField();
+    if (el && w === stableW && h < stableH) {
+      keyboardShrunk = true;
+      event.stopImmediatePropagation();
+      layout();
+      return;
+    }
+    if (keyboardShrunk && w === stableW && h <= stableH) {
+      // Fechando o teclado: volta ao estavel sem redesenhar.
+      if (h >= stableH - 2) keyboardShrunk = false;
+      event.stopImmediatePropagation();
+      layout();
+      return;
+    }
+    keyboardShrunk = false;
+    stableW = w; stableH = h;
+    layout();
+  }, true);
+  window.addEventListener('orientationchange', function () {
+    setTimeout(function () {
+      if (!activeField()) {
+        stableW = window.innerWidth;
+        stableH = window.innerHeight;
+      }
+      layout();
+    }, 300);
+  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', function () {
+      lockScroll(); shiftForKeyboard();
+    });
+    window.visualViewport.addEventListener('scroll', function () {
+      lockScroll(); shiftForKeyboard();
     });
   }
+  window.addEventListener('scroll', lockScroll, {passive: true});
+  document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+
   window.jujuSetKeyboardFields = function (next) {
     specs = next || [];
     var seen = {};
@@ -164,58 +312,91 @@ body {
       if (!el) {
         el = document.createElement('input');
         el.id = 'juju-field-' + spec.id;
+        el.className = 'juju-field';
         el.setAttribute('autocapitalize', 'none');
         el.setAttribute('autocorrect', 'off');
         el.setAttribute('spellcheck', 'false');
-        el.style.cssText = 'position:fixed;z-index:20;margin:0;padding:0 18px;' +
-          'border:0;outline:0;background:transparent;color:transparent;' +
-          'caret-color:transparent;font-size:16px;text-align:center;' +
-          '-webkit-appearance:none;appearance:none;';
+        el.setAttribute('enterkeyhint', spec.id === 'email' ? 'next' : 'done');
+        el.addEventListener('compositionstart', function () { composing[spec.id] = true; });
+        el.addEventListener('compositionend', function () {
+          composing[spec.id] = false;
+          publish(spec.id, el.value, true, false);
+        });
         el.addEventListener('input', function () {
-          window.__jujuKeyboardState = {id: spec.id, value: el.value,
-            focused: true, enter_seq: window.__jujuKeyboardState.enter_seq};
+          publish(spec.id, el.value, true, false);
         });
         el.addEventListener('focus', function () {
-          window.__jujuKeyboardState = {id: spec.id, value: el.value,
-            focused: true, enter_seq: window.__jujuKeyboardState.enter_seq};
+          publish(spec.id, el.value, true, false);
+          setTimeout(shiftForKeyboard, 60);
+          setTimeout(shiftForKeyboard, 350);
         });
         el.addEventListener('blur', function () {
-          if (window.__jujuKeyboardState.id === spec.id)
-            window.__jujuKeyboardState.focused = false;
+          var st = window.__jujuKeyboardState;
+          if (st.id === spec.id) publish(spec.id, el.value, false, false);
+          setTimeout(function () {
+            if (!activeField()) stage.style.transform = '';
+          }, 80);
         });
         el.addEventListener('keydown', function (event) {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            window.__jujuKeyboardState = {id: spec.id, value: el.value,
-              focused: true,
-              enter_seq: window.__jujuKeyboardState.enter_seq + 1};
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          publish(spec.id, el.value, true, true);
+          if (spec.id === 'email' && fields.password) {
+            // Mesmo gesto: teclado continua aberto na senha.
+            fields.password.focus({preventScroll: true});
+          } else {
             el.blur();
           }
         });
-        document.body.appendChild(el);
+        stage.appendChild(el);
         fields[spec.id] = el;
       }
-      el.type = spec.type || 'text';
-      el.autocomplete = spec.autocomplete || 'off';
-      if (spec.max_length > 0) el.maxLength = spec.max_length;
-      else el.removeAttribute('maxlength');
-      if (document.activeElement !== el && el.value !== spec.value)
+      // Nao reatribuir type/autocomplete a cada sincronia:
+      // no Safari isso pode derrubar foco/teclado digitando.
+      var wantType = spec.type || 'text';
+      if (el.type !== wantType) el.type = wantType;
+      var wantAuto = spec.autocomplete || 'off';
+      if (el.autocomplete !== wantAuto) el.autocomplete = wantAuto;
+      if (spec.max_length > 0) {
+        if (el.maxLength !== spec.max_length) el.maxLength = spec.max_length;
+      } else if (el.hasAttribute('maxlength')) {
+        el.removeAttribute('maxlength');
+      }
+      if (el.placeholder !== (spec.placeholder || ''))
+        el.placeholder = spec.placeholder || '';
+      el.style.color = spec.color || '#fff';
+      el.style.caretColor = spec.color || '#fff';
+      el.style.textAlign = spec.align || 'left';
+      el.style.textShadow = '0 1px 2px rgba(0,20,60,0.65)';
+      // Valor vindo do jogo (ex.: nick limpo em maiusculas)
+      // entra mesmo focado, preservando o caret; nunca no
+      // meio de uma composicao (acentos do teclado iOS).
+      if (!composing[spec.id] && el.value !== (spec.value || '')) {
+        var pos = el.selectionStart;
         el.value = spec.value || '';
+        if (document.activeElement === el && pos != null) {
+          var p = Math.min(pos, el.value.length);
+          try { el.setSelectionRange(p, p); } catch (e) {}
+        }
+      }
       el.style.display = 'block';
     });
     Object.keys(fields).forEach(function (id) {
-      if (!seen[id]) fields[id].style.display = 'none';
+      if (!seen[id]) {
+        if (document.activeElement === fields[id]) fields[id].blur();
+        fields[id].style.display = 'none';
+      }
     });
     layout();
   };
   window.jujuFocusKeyboardField = function (id) {
     var el = fields[id];
-    if (el) { el.focus({preventScroll: true}); el.select(); }
+    if (!el) return;
+    el.focus({preventScroll: true});
+    var end = el.value.length;
+    try { el.setSelectionRange(end, end); } catch (e) {}
   };
-  window.addEventListener('resize', layout);
-  window.addEventListener('orientationchange', function () {
-    setTimeout(layout, 250);
-  });
+  layout();
 })();
 </script>
 		<script src="index.js"></script>
@@ -254,7 +435,7 @@ body {
 })();
 </script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":88380580,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":88381060,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
